@@ -1,0 +1,13 @@
+{
+  "common": {
+    "appName": "Acme Banking Portal",
+    "save": "Save",
+    "cancel": "Cancel",
+    "steps": ["Select account", "Confirm transfer"],
+    "promoBanner": "Bundled default banner"
+  },
+  "authentication": {
+    "login": "Sign In",
+    "logout": "Sign Out"
+  }
+}

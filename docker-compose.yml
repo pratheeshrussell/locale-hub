@@ -1,0 +1,89 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-localehub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localehub_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-localehub}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - localehub_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-localehub} -d ${POSTGRES_DB:-localehub}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  localehub-migration:
+    build:
+      context: ./localeHub-migration
+      dockerfile: Dockerfile
+    restart: "no"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-localehub}:${POSTGRES_PASSWORD:-localehub_dev_password}@postgres:5432/${POSTGRES_DB:-localehub}?sslmode=disable
+      MIGRATE_WAIT_TIMEOUT: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  localehub-service:
+    build:
+      context: .
+      dockerfile: ./localeHub-service/Dockerfile
+    restart: unless-stopped
+    environment:
+      APP_PORT: 8080
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-localehub}:${POSTGRES_PASSWORD:-localehub_dev_password}@postgres:5432/${POSTGRES_DB:-localehub}?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:-change-me-please-generate-at-least-32-random-characters}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
+      REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-168h}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-Admin}
+      ADMIN_CORS_ORIGINS: ${ADMIN_CORS_ORIGINS:-http://localhost:8088,http://localhost:5173}
+      DELIVERY_CORS_ORIGINS: ${DELIVERY_CORS_ORIGINS:-*}
+      MAX_IMPORT_BYTES: ${MAX_IMPORT_BYTES:-5242880}
+      MAX_JSON_DEPTH: ${MAX_JSON_DEPTH:-16}
+      MAX_IMPORT_KEYS: ${MAX_IMPORT_KEYS:-25000}
+      RATE_LIMIT_AUTH_MAX: ${RATE_LIMIT_AUTH_MAX:-15}
+      RATE_LIMIT_ADMIN_MAX: ${RATE_LIMIT_ADMIN_MAX:-300}
+      RATE_LIMIT_DELIVERY_MAX: ${RATE_LIMIT_DELIVERY_MAX:-1000}
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localehub-migration:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/readyz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  localehub-ui:
+    build:
+      context: ./localeHub-ui
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${UI_PORT:-8088}:80"
+    depends_on:
+      localehub-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+volumes:
+  localehub_pgdata:

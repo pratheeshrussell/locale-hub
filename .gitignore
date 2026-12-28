@@ -1,0 +1,9 @@
+.env
+backups/
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+localeHub-service/server
+localeHub-migration/localehub-migrate

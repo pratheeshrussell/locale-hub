@@ -1,0 +1,804 @@
+openapi: 3.1.0
+info:
+  title: LocaleHub API
+  version: 1.0.0
+  description: >
+    Open-source, self-hosted, framework-independent localization management and
+    versioned JSON translation distribution service.
+servers:
+  - url: http://localhost:8088
+    description: Local Docker Compose (Nginx proxy)
+  - url: http://localhost:8080
+    description: Local Go Backend
+
+tags:
+  - name: Delivery
+    description: Public or API-key-protected immutable translation delivery endpoints
+  - name: Auth
+    description: Administrator authentication and session management
+  - name: Users
+    description: Super-admin user management
+  - name: Projects
+    description: Project lifecycle and RBAC membership management
+  - name: Languages
+    description: BCP 47 project language management
+  - name: Translations
+    description: Draft translation key and value editing with optimistic concurrency control
+  - name: ImportExport
+    description: Transactional nested JSON import preview, apply, raw save, and export
+  - name: Releases
+    description: Immutable monotonically versioned snapshots, diffs, and rollback restores
+  - name: APIKeys
+    description: Project-scoped read-only delivery API credentials
+  - name: Audit
+    description: Administrative change and publishing audit logs
+  - name: System
+    description: Health and readiness probes
+
+components:
+  securitySchemes:
+    BearerJWT:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    DeliveryAPIKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Project-scoped read-only delivery API key (required when project isPublicDelivery is false)
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        code: { type: string }
+        details:
+          type: object
+          additionalProperties: { type: string }
+        current:
+          description: Latest server state returned on 409 optimistic lock conflicts
+
+    ReleaseMetadata:
+      type: object
+      required: [project, version, defaultLocale, locales, publishedAt]
+      properties:
+        project: { type: string, example: banking }
+        version: { type: integer, example: 12 }
+        defaultLocale: { type: string, example: en }
+        locales:
+          type: array
+          items: { type: string }
+          example: [en, ta, de]
+        publishedAt: { type: string, format: date-time }
+
+    Project:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        description: { type: string }
+        defaultLocale: { type: string }
+        isPublicDelivery: { type: boolean }
+        latestReleaseVersion: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    Release:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        version: { type: integer }
+        description: { type: string }
+        changelog: { type: string }
+        publishedByName: { type: string }
+        restoredFromVersion: { type: [integer, "null"] }
+        locales:
+          type: array
+          items: { type: string }
+        totalKeysCount: { type: integer }
+        changedKeysCount: { type: integer }
+        addedKeysCount: { type: integer }
+        modifiedKeysCount: { type: integer }
+        removedKeysCount: { type: integer }
+        publishedAt: { type: string, format: date-time }
+
+paths:
+  /healthz:
+    get:
+      tags: [System]
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Service process is alive
+
+  /readyz:
+    get:
+      tags: [System]
+      summary: Readiness probe (checks PostgreSQL connectivity)
+      responses:
+        "200": { description: Database reachable }
+        "503": { description: Database unreachable }
+
+  /api/v1/{project}/latest.json:
+    get:
+      tags: [Delivery]
+      summary: Get latest published release metadata
+      security:
+        - {}
+        - DeliveryAPIKey: []
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema: { type: string }
+        - name: If-None-Match
+          in: header
+          schema: { type: string }
+      responses:
+        "200":
+          description: Latest release metadata
+          headers:
+            ETag: { schema: { type: string } }
+            Last-Modified: { schema: { type: string } }
+            Cache-Control: { schema: { type: string } }
+            X-LocaleHub-Version: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReleaseMetadata" }
+        "304": { description: Not Modified }
+        "401": { description: API key required or invalid (private project) }
+        "403": { description: API key belongs to a different project }
+        "404": { description: Project not found or no published release yet }
+
+  /api/v1/{project}/latest/{locale}.json:
+    get:
+      tags: [Delivery]
+      summary: Get latest published translation JSON for a locale
+      security:
+        - {}
+        - DeliveryAPIKey: []
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema: { type: string }
+        - name: locale
+          in: path
+          required: true
+          schema: { type: string }
+        - name: format
+          in: query
+          description: Output structure (`nested` default or `flat` dotted keys like `common.save`)
+          schema: { type: string, enum: [nested, flat], default: nested }
+        - name: If-None-Match
+          in: header
+          schema: { type: string }
+      responses:
+        "200":
+          description: Published nested translation JSON
+          headers:
+            ETag: { schema: { type: string } }
+            Last-Modified: { schema: { type: string } }
+            Cache-Control: { schema: { type: string } }
+            X-LocaleHub-Version: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { type: object }
+        "304": { description: Not Modified }
+        "401": { description: API key required or invalid }
+        "403": { description: Cross-project API key rejected }
+        "404": { description: Release or locale not found }
+
+  /api/v1/{project}/releases/{version}/{locale}.json:
+    get:
+      tags: [Delivery]
+      summary: Get an immutable version-specific translation JSON snapshot
+      security:
+        - {}
+        - DeliveryAPIKey: []
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema: { type: string }
+        - name: version
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+        - name: locale
+          in: path
+          required: true
+          schema: { type: string }
+        - name: format
+          in: query
+          description: Output structure (`nested` default or `flat` dotted keys like `common.save`)
+          schema: { type: string, enum: [nested, flat], default: nested }
+        - name: If-None-Match
+          in: header
+          schema: { type: string }
+      responses:
+        "200":
+          description: Immutable published translation JSON with long-lived caching
+          headers:
+            ETag: { schema: { type: string } }
+            Last-Modified: { schema: { type: string } }
+            Cache-Control:
+              description: "public, max-age=31536000, immutable (or private for API-key projects)"
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { type: object }
+        "304": { description: Not Modified }
+        "401": { description: API key required or invalid }
+        "403": { description: Cross-project API key rejected }
+        "404": { description: Release or locale not found }
+
+  /api/admin/auth/setup-status:
+    get:
+      tags: [Auth]
+      summary: Check whether initial super_admin setup is required
+      responses:
+        "200": { description: Setup status }
+
+  /api/admin/auth/setup:
+    post:
+      tags: [Auth]
+      summary: One-time initial super_admin creation
+      responses:
+        "201": { description: Super admin created and authenticated }
+        "409": { description: Already initialized }
+
+  /api/admin/auth/login:
+    post:
+      tags: [Auth]
+      summary: Sign in with email and password
+      responses:
+        "200": { description: JWT access token issued and HttpOnly refresh cookie set }
+        "401": { description: Invalid credentials }
+
+  /api/admin/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate refresh cookie and issue a fresh JWT access token
+      responses:
+        "200": { description: Token refreshed }
+        "401": { description: Invalid, expired, or reused refresh token }
+
+  /api/admin/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke refresh token and clear session cookie
+      responses:
+        "204": { description: Logged out }
+
+  /api/admin/auth/me:
+    get:
+      tags: [Auth]
+      security: [{ BearerJWT: [] }]
+      summary: Get authenticated user profile
+      responses:
+        "200": { description: Current user }
+
+  /api/admin/auth/me/password:
+    patch:
+      tags: [Auth]
+      security: [{ BearerJWT: [] }]
+      summary: Change current user password and revoke existing refresh sessions
+      responses:
+        "204": { description: Password updated }
+
+  /api/admin/users:
+    get:
+      tags: [Users]
+      security: [{ BearerJWT: [] }]
+      summary: List all users (super_admin)
+      responses:
+        "200": { description: User list }
+    post:
+      tags: [Users]
+      security: [{ BearerJWT: [] }]
+      summary: Create a new user (super_admin)
+      responses:
+        "201": { description: User created }
+
+  /api/admin/users/{userId}:
+    patch:
+      tags: [Users]
+      security: [{ BearerJWT: [] }]
+      summary: Update user role or active status (super_admin)
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: User updated }
+    delete:
+      tags: [Users]
+      security: [{ BearerJWT: [] }]
+      summary: Delete user (super_admin)
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: User deleted }
+
+  /api/admin/projects:
+    get:
+      tags: [Projects]
+      security: [{ BearerJWT: [] }]
+      summary: List projects visible to the authenticated user
+      responses:
+        "200": { description: Project summaries }
+    post:
+      tags: [Projects]
+      security: [{ BearerJWT: [] }]
+      summary: Create a new project with its default language
+      responses:
+        "201": { description: Project created }
+
+  /api/admin/projects/{slug}:
+    get:
+      tags: [Projects]
+      security: [{ BearerJWT: [] }]
+      summary: Get project summary
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Project summary }
+    patch:
+      tags: [Projects]
+      security: [{ BearerJWT: [] }]
+      summary: Update project metadata or delivery access mode (owner)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Project updated }
+    delete:
+      tags: [Projects]
+      security: [{ BearerJWT: [] }]
+      summary: Delete project (owner)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Project deleted }
+
+  /api/admin/projects/{slug}/members:
+    get:
+      tags: [Projects]
+      security: [{ BearerJWT: [] }]
+      summary: List project members
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Member list }
+    post:
+      tags: [Projects]
+      security: [{ BearerJWT: [] }]
+      summary: Add or update a project member's role (owner)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Member assigned }
+
+  /api/admin/projects/{slug}/locales:
+    get:
+      tags: [Languages]
+      security: [{ BearerJWT: [] }]
+      summary: List project languages with translation completeness metrics
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Languages with stats }
+    post:
+      tags: [Languages]
+      security: [{ BearerJWT: [] }]
+      summary: Add a supported BCP 47 language (editor+)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "201": { description: Language added }
+
+  /api/admin/projects/{slug}/locales/{code}:
+    patch:
+      tags: [Languages]
+      security: [{ BearerJWT: [] }]
+      summary: Update language metadata or designate default language (editor+)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: code
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Language updated }
+    delete:
+      tags: [Languages]
+      security: [{ BearerJWT: [] }]
+      summary: Remove a non-default language (owner)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: code
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Language removed }
+
+  /api/admin/projects/{slug}/namespaces:
+    get:
+      tags: [Translations]
+      security: [{ BearerJWT: [] }]
+      summary: List key namespaces with key and missing-translation counts
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Namespace summaries }
+
+  /api/admin/projects/{slug}/keys:
+    get:
+      tags: [Translations]
+      security: [{ BearerJWT: [] }]
+      summary: Search, filter, and paginate translation keys with draft values
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: namespace
+          in: query
+          schema: { type: string }
+        - name: missingOnly
+          in: query
+          schema: { type: boolean }
+        - name: missingLocale
+          in: query
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50 }
+      responses:
+        "200": { description: Paginated translation key rows }
+    post:
+      tags: [Translations]
+      security: [{ BearerJWT: [] }]
+      summary: Create a translation key with optional initial values (editor+)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "201": { description: Key created }
+
+  /api/admin/projects/{slug}/keys/{keyId}:
+    patch:
+      tags: [Translations]
+      security: [{ BearerJWT: [] }]
+      summary: Rename key or update developer description with optimistic locking (editor+)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: keyId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Key updated }
+        "409": { description: Version conflict or duplicate key }
+    delete:
+      tags: [Translations]
+      security: [{ BearerJWT: [] }]
+      summary: Delete key and its draft translations (editor+)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: keyId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: Key deleted }
+
+  /api/admin/projects/{slug}/keys/{keyId}/translations/{locale}:
+    put:
+      tags: [Translations]
+      security: [{ BearerJWT: [] }]
+      summary: Upsert a single language value with optimistic concurrency control (editor+)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: keyId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: locale
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Saved value with incremented version }
+        "409":
+          description: Concurrent edit conflict (returns latest server state in `current`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    delete:
+      tags: [Translations]
+      security: [{ BearerJWT: [] }]
+      summary: Clear a single language value (editor+)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: keyId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: locale
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Translation value removed }
+
+  /api/admin/projects/{slug}/import/preview:
+    post:
+      tags: [ImportExport]
+      security: [{ BearerJWT: [] }]
+      summary: Validate JSON and compute added/modified/removed preview diff
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Dry-run import preview }
+        "400": { description: Malformed JSON, duplicate keys, excessive nesting, or path conflict }
+
+  /api/admin/projects/{slug}/import/apply:
+    post:
+      tags: [ImportExport]
+      security: [{ BearerJWT: [] }]
+      summary: Transactionally import nested JSON for a locale (merge or replace mode)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Import applied atomically }
+
+  /api/admin/projects/{slug}/raw/{locale}:
+    put:
+      tags: [ImportExport]
+      security: [{ BearerJWT: [] }]
+      summary: Atomically save edited raw nested JSON for a locale
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: locale
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Raw JSON saved }
+
+  /api/admin/projects/{slug}/export/{locale}.json:
+    get:
+      tags: [ImportExport]
+      security: [{ BearerJWT: [] }]
+      summary: Export valid nested JSON for drafts or a specific published release
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: locale
+          in: path
+          required: true
+          schema: { type: string }
+        - name: release
+          in: query
+          schema: { type: integer, minimum: 1 }
+        - name: format
+          in: query
+          description: Output structure (`nested` default or `flat` dotted keys)
+          schema: { type: string, enum: [nested, flat], default: nested }
+      responses:
+        "200": { description: Pretty-printed nested JSON }
+
+  /api/admin/projects/{slug}/releases:
+    get:
+      tags: [Releases]
+      security: [{ BearerJWT: [] }]
+      summary: List immutable published releases
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Release history }
+    post:
+      tags: [Releases]
+      security: [{ BearerJWT: [] }]
+      summary: Atomically publish drafts into a new immutable release version
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "201":
+          description: Immutable release published
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Release" }
+
+  /api/admin/projects/{slug}/releases/preview:
+    get:
+      tags: [Releases]
+      security: [{ BearerJWT: [] }]
+      summary: Preview draft changes vs latest published release prior to publishing
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Publish preview diff and completeness summary }
+
+  /api/admin/projects/{slug}/releases/compare:
+    get:
+      tags: [Releases]
+      security: [{ BearerJWT: [] }]
+      summary: Compare two published releases
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: from
+          in: query
+          required: true
+          schema: { type: integer, minimum: 1 }
+        - name: to
+          in: query
+          required: true
+          schema: { type: integer, minimum: 1 }
+        - name: locale
+          in: query
+          schema: { type: string }
+      responses:
+        "200": { description: Structured release diff }
+
+  /api/admin/projects/{slug}/releases/{version}/restore:
+    post:
+      tags: [Releases]
+      security: [{ BearerJWT: [] }]
+      summary: Create a new release restoring an earlier release's immutable content
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: version
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "201": { description: New release created from historical version }
+
+  /api/admin/projects/{slug}/api-keys:
+    get:
+      tags: [APIKeys]
+      security: [{ BearerJWT: [] }]
+      summary: List project delivery API keys (owner)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Project API keys (secrets never returned) }
+    post:
+      tags: [APIKeys]
+      security: [{ BearerJWT: [] }]
+      summary: Generate a new project-scoped read-only delivery API key (owner)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "201": { description: Created API key (plaintext secret returned once) }
+
+  /api/admin/projects/{slug}/api-keys/{keyId}:
+    delete:
+      tags: [APIKeys]
+      security: [{ BearerJWT: [] }]
+      summary: Revoke a project delivery API key (owner)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: keyId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: API key revoked }
+
+  /api/admin/projects/{slug}/audit-logs:
+    get:
+      tags: [Audit]
+      security: [{ BearerJWT: [] }]
+      summary: List audit logs for a project
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Audit entries }
+
+  /api/admin/audit-logs:
+    get:
+      tags: [Audit]
+      security: [{ BearerJWT: [] }]
+      summary: List global audit logs (super_admin)
+      responses:
+        "200": { description: Audit entries }
