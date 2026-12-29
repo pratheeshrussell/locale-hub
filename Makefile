@@ -1,15 +1,39 @@
-.PHONY: up down dev-db migrate migrate-status migrate-verify test test-migration test-backend test-ui test-example lint
+.PHONY: up up-split down dev-db build-image build-migration build-service build-ui build-split build-all migrate migrate-status migrate-verify test test-migration test-backend test-ui test-example lint
 
 DATABASE_URL ?= postgres://localehub:localehub_dev_password@localhost:5432/localehub?sslmode=disable
+TAG ?= latest
+REGISTRY ?=
+PLATFORM ?=
 
 up:
 	docker compose up -d --build
+
+up-split:
+	docker compose -f docker-compose.split.yml up -d --build
 
 down:
 	docker compose down
 
 dev-db:
 	docker compose -f docker-compose.dev.yml up -d postgres
+
+build-image:
+	TAG="$(TAG)" REGISTRY="$(REGISTRY)" PLATFORM="$(PLATFORM)" ./scripts/build-images.sh all-in-one
+
+build-migration:
+	TAG="$(TAG)" REGISTRY="$(REGISTRY)" PLATFORM="$(PLATFORM)" ./scripts/build-images.sh migration
+
+build-service:
+	TAG="$(TAG)" REGISTRY="$(REGISTRY)" PLATFORM="$(PLATFORM)" ./scripts/build-images.sh service
+
+build-ui:
+	TAG="$(TAG)" REGISTRY="$(REGISTRY)" PLATFORM="$(PLATFORM)" ./scripts/build-images.sh ui
+
+build-split:
+	TAG="$(TAG)" REGISTRY="$(REGISTRY)" PLATFORM="$(PLATFORM)" ./scripts/build-images.sh split
+
+build-all:
+	TAG="$(TAG)" REGISTRY="$(REGISTRY)" PLATFORM="$(PLATFORM)" ./scripts/build-images.sh all
 
 migrate:
 	cd localeHub-migration && DATABASE_URL="$(DATABASE_URL)" go run . up

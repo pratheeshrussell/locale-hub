@@ -47,7 +47,11 @@ Manage nested JSON translations centrally across multiple projects and languages
 
 ```bash
 cp .env.example .env
+# Single all-in-one image (migrations + Go Fiber API + Vue SPA) + PostgreSQL
 docker compose up -d --build
+
+# Or split multi-container setup (separate migration, API, and Nginx UI containers)
+# docker compose -f docker-compose.split.yml up -d --build
 ```
 
 - Admin UI: `http://localhost:8088`

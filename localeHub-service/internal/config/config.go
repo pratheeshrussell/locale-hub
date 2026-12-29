@@ -11,9 +11,10 @@ import (
 
 // Config holds all runtime configuration loaded from environment variables.
 type Config struct {
-	AppPort string
-	AppEnv  string
-	LogLevel string
+	AppPort   string
+	AppEnv    string
+	LogLevel  string
+	StaticDir string
 
 	DatabaseURL string
 
@@ -44,6 +45,7 @@ func Load() (*Config, error) {
 		AppPort:                getEnv("APP_PORT", "8080"),
 		AppEnv:                 getEnv("APP_ENV", "development"),
 		LogLevel:               strings.ToLower(getEnv("LOG_LEVEL", "info")),
+		StaticDir:              strings.TrimSpace(os.Getenv("STATIC_DIR")),
 		DatabaseURL:            os.Getenv("DATABASE_URL"),
 		JWTSecret:              os.Getenv("JWT_SECRET"),
 		JWTAccessTTL:           getDuration("JWT_ACCESS_TTL", 15*time.Minute),

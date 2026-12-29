@@ -1,0 +1,11 @@
+.git
+.env
+backups/
+examples/
+**/node_modules
+**/dist
+**/coverage
+**/*.log
+.DS_Store
+localeHub-service/server
+localeHub-migration/localehub-migrate

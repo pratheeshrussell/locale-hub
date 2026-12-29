@@ -258,5 +258,10 @@ func NewApp(cfg *config.Config, jwtMgr *security.JWTManager, h Handlers, logger 
 	protected.Delete("/projects/:slug/api-keys/:keyId", h.APIKeys.Revoke)
 	protected.Get("/projects/:slug/audit-logs", h.Audits.ListProject)
 
+	// Optional static SPA serving (enabled in single-image deployments via STATIC_DIR)
+	if cfg.StaticDir != "" {
+		registerSPA(app, cfg.StaticDir)
+	}
+
 	return app
 }

@@ -5,7 +5,7 @@ COPY localeHub-service/go.mod localeHub-service/go.sum ./
 RUN go mod download
 
 COPY localeHub-service/ .
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/localehub-server ./cmd/server
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/localehub-server ./cmd/server
 
 FROM alpine:3.21
 RUN apk --no-cache add ca-certificates tzdata wget \

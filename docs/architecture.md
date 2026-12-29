@@ -50,7 +50,7 @@ Delivery queries read exclusively from `releases` and `release_translations`; un
 
 ## Security Model
 
-- **Passwords**: Argon2id (`m=64MB, t=3, p=2`) with constant-time comparison.
+- **Passwords**: Argon2id (`m=19 MiB, t=2, p=1`, concurrency-capped) with constant-time comparison.
 - **Sessions**: Short-lived HS256 JWT access tokens (`15m`) + rotating CSPRNG refresh tokens stored SHA-256 hashed in `refresh_tokens` and delivered via `HttpOnly; SameSite=Lax` cookies, with token reuse detection (reusing a revoked token revokes all sessions for that user).
 - **RBAC**: Global `super_admin` / `user` roles plus per-project `owner` / `editor` / `viewer` memberships.
 - **Delivery API Keys**: Optional per-project protection (`is_public_delivery = false`). Keys use `lh_live_<prefix>_<secret>`, are stored exclusively as SHA-256 hashes, are strictly read-only, and return `403 Forbidden` if used against a different project.

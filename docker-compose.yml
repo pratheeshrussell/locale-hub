@@ -1,3 +1,10 @@
+# ==============================================================================
+# LocaleHub — Single All-in-One Image Deployment (Recommended)
+# Runs PostgreSQL + a single LocaleHub container (migrations + Go Fiber API + Vue SPA).
+# For the split 4-container setup (separate migration, API, and Nginx UI),
+# use: docker compose -f docker-compose.split.yml up -d --build
+# ==============================================================================
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -17,27 +24,17 @@ services:
       retries: 10
       start_period: 5s
 
-  localehub-migration:
-    build:
-      context: ./localeHub-migration
-      dockerfile: Dockerfile
-    restart: "no"
-    environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-localehub}:${POSTGRES_PASSWORD:-localehub_dev_password}@postgres:5432/${POSTGRES_DB:-localehub}?sslmode=disable
-      MIGRATE_WAIT_TIMEOUT: 30s
-    depends_on:
-      postgres:
-        condition: service_healthy
-
-  localehub-service:
+  localehub:
     build:
       context: .
-      dockerfile: ./localeHub-service/Dockerfile
+      dockerfile: Dockerfile
     restart: unless-stopped
     environment:
       APP_PORT: 8080
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
+      MIGRATE_WAIT_TIMEOUT: ${MIGRATE_WAIT_TIMEOUT:-30s}
       DATABASE_URL: postgres://${POSTGRES_USER:-localehub}:${POSTGRES_PASSWORD:-localehub_dev_password}@postgres:5432/${POSTGRES_DB:-localehub}?sslmode=disable
       JWT_SECRET: ${JWT_SECRET:-change-me-please-generate-at-least-32-random-characters}
       JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
@@ -55,35 +52,16 @@ services:
       RATE_LIMIT_ADMIN_MAX: ${RATE_LIMIT_ADMIN_MAX:-300}
       RATE_LIMIT_DELIVERY_MAX: ${RATE_LIMIT_DELIVERY_MAX:-1000}
     ports:
-      - "${APP_PORT:-8080}:8080"
+      - "${UI_PORT:-8088}:8080"
     depends_on:
       postgres:
         condition: service_healthy
-      localehub-migration:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/readyz || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 5s
-
-  localehub-ui:
-    build:
-      context: ./localeHub-ui
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    ports:
-      - "${UI_PORT:-8088}:80"
-    depends_on:
-      localehub-service:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 5s
+      start_period: 10s
 
 volumes:
   localehub_pgdata:

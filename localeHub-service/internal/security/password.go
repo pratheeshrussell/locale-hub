@@ -12,12 +12,22 @@ import (
 )
 
 const (
-	argonTime    uint32 = 3
-	argonMemory  uint32 = 64 * 1024
-	argonThreads uint8  = 2
+	// OWASP Password Storage Cheat Sheet lean Argon2id preset (~19 MiB RAM, fast, GPU-resistant).
+	argonTime    uint32 = 2
+	argonMemory  uint32 = 19 * 1024
+	argonThreads uint8  = 1
 	argonKeyLen  uint32 = 32
 	argonSaltLen        = 16
 )
+
+// Limit concurrent Argon2id operations so login bursts cannot spike pod memory.
+var argonSem = make(chan struct{}, 2)
+
+func runArgon2id(password, salt []byte, timeCost, memory uint32, threads uint8, keyLen uint32) []byte {
+	argonSem <- struct{}{}
+	defer func() { <-argonSem }()
+	return argon2.IDKey(password, salt, timeCost, memory, threads, keyLen)
+}
 
 // HashPassword hashes a plaintext password using Argon2id and returns a PHC-formatted string.
 func HashPassword(password string) (string, error) {
@@ -28,7 +38,7 @@ func HashPassword(password string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("generate salt: %w", err)
 	}
-	hash := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	hash := runArgon2id([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	b64Salt := base64.RawStdEncoding.EncodeToString(salt)
 	b64Hash := base64.RawStdEncoding.EncodeToString(hash)
 
@@ -59,6 +69,6 @@ func VerifyPassword(password, encodedHash string) (bool, error) {
 	if err != nil {
 		return false, errors.New("invalid hash encoding")
 	}
-	computed := argon2.IDKey([]byte(password), salt, timeCost, memory, threads, uint32(len(expectedHash)))
+	computed := runArgon2id([]byte(password), salt, timeCost, memory, threads, uint32(len(expectedHash)))
 	return subtle.ConstantTimeCompare(computed, expectedHash) == 1, nil
 }
